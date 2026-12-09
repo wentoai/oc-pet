@@ -37,6 +37,8 @@ node scripts/sync-upstream.mjs --apply 0.3.9
 # 4. 失败会自动回滚；成功后 upstream.json 自动更新
 ```
 
+仓库的 `.npmrc` 设置了 `legacy-peer-deps=true`。`dsh-pet` 的 peerDependencies 只对 DSH 宿主有意义，oc-pet 只跑 standalone CLI；跳过 peer 解析既避免安装 ~30 个用不到的宿主包，也避免上游 cordis 版本提升时的 ERESOLVE。
+
 `verify-upstream.mjs` 会：
 
 1. 校验 `dsh-pet` 版本与 `upstream.json` 一致；
@@ -47,7 +49,7 @@ node scripts/sync-upstream.mjs --apply 0.3.9
 6. 校验 `/health`、`/config`、`/state`、`/work-status` POST+DELETE；
 7. 校验 `/lock` → `/anim` → `/broadcast` → `/lock/release`；
 8. 校验 `/menu/item` 注册/查询/删除；
-9. 校验 `/standalone-ai/settings`；
+9. 校验 `/standalone-ai/settings` GET + POST（新的 `service + profiles + keys` 负载）；
 10. 校验 `/pet-display`、`/shutdown`；
 11. 全部通过才返回 0。
 
@@ -58,13 +60,14 @@ OpenCode 只有桌面端，所以桌面 helper 的右键菜单需要裁掉两项
 - 内置 查看余额（改由第三方菜单「更多 → 查看余额」承接）
 - 显示位置（`displayMenuBranch`，网页/两者/都不在 OpenCode 无意义）
 
-0.4+ 的 `open-site` 在 standalone 形态下变成「打开 AI 设置」，与 `/pet-ai` 是同一页，因此保留；0.3.x 的「打开网站 / 打开软件」仍随旧版 tools 块一起裁掉。
+0.4+ 的 `open-site` 在 standalone 形态下变成「打开 AI 设置」，与 `/pet-ai` 是同一页，因此保留；0.3.x 的「打开网站 / 打开软件」仍随旧版 tools 块一起裁掉。0.4.13 新增「查询天气」，与待办一样保留。
 
 `src/menu-patch.mjs` 对菜单文件做**幂等字符串替换**：
 
 - `menuFileFor()` 优先 `runtime/electron-helper/sprite/menu.js`（0.4+），回退 `runtime/electron-helper/sprite.js`（0.3.x）；
 - 有 marker（`oc-pet: menu trimmed for OpenCode`）就跳过；
-- 找不到 `查看余额` / `S.displayMenuBranch(),` 就返回明确 reason；
+- 0.4.13 起文案改成 `S.MENU_LABELS['show-balance']`，按「包含 `action: 'show-balance'` 的菜单项」整行移除，不再匹配中文字面量；
+- 找不到余额菜单项 / `S.displayMenuBranch(),` 就返回明确 reason；
 - 插件 setup 时在 `ensureDaemon` 之前应用；如果 daemon 已在跑，会 `POST /reload` 让 helper 重载；
 - `verify-upstream.mjs` 也会应用并检查 marker，所以升级时如果上游改了菜单结构，契约测试会红。
 
@@ -83,13 +86,14 @@ OpenCode 只有桌面端，所以桌面 helper 的右键菜单需要裁掉两项
 
 - 目标模型 = `reducer.activeModel()`（宠物正在展示的那条会话，来自 `session.step.started` / `session.model.selected`）；
 - 没有活跃/终态会话时，回落到主 TUI 的 `context.ui.model.current()`；
-- 同一 endpoint 只换模型 → 只 patch `model + apiKey`；
-- 换 provider/endpoint → 整份更新；
-- 首次配置/没有 key → 整份写入并打开自动碎碎念；
+- OpenCode provider → standalone 服务商/密钥栏：`cmdc-*`/`commandcode` → `commandcode`，`opencode-go` → `opencode-go`，`deepseek*` → `deepseek-official`，其余 → `custom`；
+- 同一服务商/endpoint 只换模型或账号 → 只 patch 该服务商的 `profiles[service] + keys[keyName]`；
+- 换 provider/服务商 → 带上 `service` 写入对应分栏；
+- 首次配置/该密钥栏没有 key → 整份写入并打开自动碎碎念；
 - 读不到 provider 配置/凭据 → 保持上一份设置并写一次日志（不会让宠物哑掉）；
-- 上游 0.4+ 的设置 schema 是 strict 且删除了 `enabled`：可用性只看 `hasKey` + `baseUrl`/`model`，同步请求不再发送 `enabled`。
+- 0.4.13 起设置 schema 是 strict，且改为 `service + profiles + keys` 分栏：顶层不再接受 `model` / `apiKey` / `enabled`，可用性看 `hasKey` 与当前 profile。
 
-OpenCode 配置热重载后，这一轮同步会读到新的 `opencode.json` / `auth.json`，最迟 5s 后切到新模型。`/pet-ai` 页面主要用于 baseURL/密钥/自动碎碎念；**模型字段会被跟随逻辑覆盖**，切模型请用 `/models`。
+OpenCode 配置热重载后，这一轮同步会读到新的 `opencode.json` / `auth.json`，最迟 5s 后切到新模型。`/pet-ai` 页面按服务商维护 profile / 密钥；**模型字段会被跟随逻辑覆盖**，切模型请用 `/models`。
 
 单测在 `src/model-sync.test.ts`（首次全量、同模型不重复写、同 endpoint patch、换 endpoint 全量、无 key 只告警一次）。
 
@@ -117,6 +121,7 @@ OpenCode 配置热重载后，这一轮同步会读到新的 `opencode.json` / `
 | 0.3.8 | 2.1.3 | 24.18.0 (win32-x64) | ✅ 已实测（2026-10-24） |
 | 0.4.4 | 2.2.5 | 24.18.0 (win32-x64) | ✅ 契约测试 + 单测（2026-11-06） |
 | 0.4.6 | 2.2.6 | 22.23.2 (win32-x64) | ✅ 契约测试 + 单测 + typecheck（2026-11-08） |
+| 0.4.13 | 2.4.6 | 24.22.3 (win32-x64) | ✅ 契约测试 + 单测 + typecheck + `npm ci`（2026-12-09） |
 
 升级后把新行补进这张表；CI 至少覆盖一个 Windows + 一个 Linux。
 

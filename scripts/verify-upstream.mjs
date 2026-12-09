@@ -255,26 +255,37 @@ async function main() {
 
     const aiSettings = await fetchJson(`${base}/standalone-ai/settings`, { headers })
     check(
-      aiSettings.ok && typeof aiSettings.body?.hasKey === "boolean" && !("enabled" in (aiSettings.body ?? {})),
-      "GET /standalone-ai/settings 成功（hasKey，无遗留 enabled）",
+      aiSettings.ok &&
+        typeof aiSettings.body?.hasKey === "boolean" &&
+        typeof aiSettings.body?.service === "string" &&
+        !("enabled" in (aiSettings.body ?? {})),
+      "GET /standalone-ai/settings 成功（service + hasKey，无遗留 enabled）",
     )
 
-    // 模拟 model-sync 的完整写入：0.4 起 schema 是 strict，带上已删除的 enabled 会 400。
+    // 模拟 model-sync 的完整写入：0.4.13 起 schema 是 strict，只认 service / profiles / keys。
     const aiSave = await fetchJson(`${base}/standalone-ai/settings`, {
       method: "POST",
       headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({
-        protocol: "openai-compatible",
-        baseUrl: "https://api.example.test/v1",
-        model: "contract-model",
-        apiKey: "contract-test-key",
+        service: "custom",
+        profiles: {
+          custom: {
+            protocol: "openai-compatible",
+            baseUrl: "https://api.example.test/v1",
+            model: "contract-model",
+          },
+        },
+        keys: { CUSTOM_API_KEY: "contract-test-key" },
         automaticWhispers: true,
         whisperIntervalSec: 300,
         maxTokens: 1024,
         timeoutMs: 30_000,
       }),
     })
-    check(aiSave.ok && aiSave.body?.hasKey === true, "POST /standalone-ai/settings 接受模型同步负载")
+    check(
+      aiSave.ok && aiSave.body?.hasKey === true && aiSave.body?.service === "custom",
+      "POST /standalone-ai/settings 接受模型同步负载",
+    )
 
     const display = await fetchJson(`${base}/dsh-pet-7340/pet-display`, {
       method: "POST",

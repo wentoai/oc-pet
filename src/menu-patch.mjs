@@ -25,7 +25,8 @@ export function menuFileFor(upstreamRoot) {
   return join(upstreamRoot, "runtime", "electron-helper", "sprite.js")
 }
 
-const SHOW_BALANCE_MODERN = "      { label: '查看余额', action: 'show-balance' },\n"
+// 0.4.13 起菜单文案改成 S.MENU_LABELS['show-balance']，不能再按字面量匹配。
+const SHOW_BALANCE_MODERN = /^[ \t]*\{ label: [^\n]*, action: 'show-balance' \},\r?\n/m
 const SHOW_BALANCE_LEGACY = "    tools.push({ label: '查看余额', action: 'show-balance' });\n"
 const DISPLAY_LINE = "      S.displayMenuBranch(),\n"
 
@@ -58,7 +59,7 @@ export function applyMenuPatch(filePath) {
 
   if (next.includes(SHOW_BALANCE_LEGACY)) {
     next = next.replace(SHOW_BALANCE_LEGACY, "")
-  } else if (next.includes(SHOW_BALANCE_MODERN)) {
+  } else if (SHOW_BALANCE_MODERN.test(next)) {
     next = next.replace(SHOW_BALANCE_MODERN, "")
   } else {
     return { ok: false, applied: false, reason: "show-balance entry not found" }

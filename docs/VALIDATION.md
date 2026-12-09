@@ -3,9 +3,9 @@
 环境：
 
 - Windows 10/11 x64，双屏（5120×1392 工作区）
-- Node `v24.18.0`，npm `11.16.0`
-- OpenCode `v2.2.5`（当前；功能基线实测于 `v2.1.3` / `v2.1.4`，内嵌 Bun `1.4.4`）
-- `dsh-pet@0.4.4`（当前；功能基线为 `0.3.8`，均以 npm 安装到 `oc-pet/node_modules`，未改上游源码）
+- Node `v24.22.3`，npm `11.19.1`
+- OpenCode `v2.4.6`（当前；功能基线实测于 `v2.1.3` / `v2.1.4`，内嵌 Bun `1.4.4`）
+- `dsh-pet@0.4.13`（当前；功能基线为 `0.3.8`，均以 npm 安装到 `oc-pet/node_modules`，未改上游源码）
 - Electron 由上游自动下载到 `~/.dsh/electron`
 
 ## 1. CLI 插件运行时
@@ -116,7 +116,7 @@ node scripts/verify-upstream.mjs
 ### AI 自动配置
 
 - 读取 OpenCode `opencode.json` + `auth.json`，当前模型 `cmdc-wen` / `deepseek/deepseek-v4.1-flash`，Base URL `https://api.commandcode.ai/provider/v1`
-- `POST /standalone-ai/settings` 后 `GET` 返回：`hasKey=true`、`automaticWhispers=true`、`whisperIntervalSec=300`（0.4+ 已移除 `enabled`；历史 0.3.8 记录为 `enabled=true`）
+- `POST /standalone-ai/settings` 后 `GET` 返回：`service`、`profiles`、`savedKeys`、`hasKey=true`、`automaticWhispers=true`、`whisperIntervalSec=300`（0.4.13 起为分栏结构；历史 0.3.8 记录为 `enabled=true`）
 - `POST /whisper?pet=main&surface=desktop` → `{ok:true, text:"他太过分了，我都想替你骂回去。", image:"要不直接骂他"}`
 - `POST /chat?pet=main&surface=desktop` `{"text":"你好呀，今天心情怎么样？"}` → `{ok:true, text:"挺好的呀，傍晚了，有点想偷个懒～"}`
 
@@ -147,7 +147,7 @@ node scripts/verify-upstream.mjs
 - 每个会话的模型从 `session.step.started` 的 `data.model` 和 `session.model.selected` 记录到 reducer；
 - 宠物是单实例：`activeModel()` 跟随**它正在展示的那条会话**（活跃优先，终态 TTL 内其次）；没有会话时回落到主 TUI 的 `context.ui.model.current()`；
 - `model-sync`：主实例每 5s 对比 OpenCode 配置/凭据与 standalone AI 设置：
-  - 同一 endpoint 只 patch `model + apiKey`（保留 baseUrl/自动碎碎念等）；
+  - 同一服务商/endpoint 只 patch 该服务商的 `profiles[service] + keys[keyName]`（保留其它服务商/自动碎碎念等）；
   - 换 provider/endpoint → 整份更新；
   - 没有 key/provider 配置 → 保持上一份 AI 设置，只告警一次；
   - 每次同步都会重新读 `opencode.json` / `auth.json`，所以配置热重载最迟 5s 生效；插件自身热重载会重新 setup。
@@ -232,3 +232,33 @@ node scripts/sync-upstream.mjs --latest
 ```
 
 运行时：停止旧 daemon → 升级 → 由 TUI 插件重新拉起；桌面菜单显示「打开 AI 设置 / 待办事项 / 碎碎念 / 对话 / 动作…」，无内置「查看余额」「显示位置」。
+
+## 13. 上游 0.4.13 适配（2026-12-09）
+
+升级路径：`dsh-pet@0.4.6 → 0.4.13`（npm latest），OpenCode `2.4.6`，Node `24.22.3`，npm `11.19.1`。
+
+上游破坏性变化与处理：
+
+| 变化 | 处理 |
+| --- | --- |
+| AI 设置改为 `service + profiles + keys` 分栏，strict schema 不再接受顶层 `model` / `apiKey` | `model-sync` 按 provider 映射到 `commandcode` / `opencode-go` / `deepseek-official` / `custom`，只写目标服务商的 profile 与密钥栏；`hasKey` / `savedKeys` 判断首次配置 |
+| 菜单文案改为 `S.MENU_LABELS['show-balance']` | 菜单裁剪改为匹配「包含 `action: 'show-balance'` 的菜单项」整行移除；新增「查询天气」保留 |
+| 0.4.13 peer 依赖要求 `@deepseek-ai/cordis ~4.1.0` | 新增 `.npmrc`：`legacy-peer-deps=true`；oc-pet 只用 standalone CLI，不需要 DSH 宿主包。`npm ci` 会移除 64 个不再需要的 peer 包 |
+| 契约测试的 AI 写入仍是旧扁平负载 | 改为 `service + profiles + keys`，与 model-sync 实际请求一致 |
+
+验证结果：
+
+```text
+npm ci                       # 33 packages，干净重建
+npm run typecheck            # 通过
+npm run test:unit            # 14/14 通过
+node scripts/verify-upstream.mjs
+                             # dsh-pet 0.4.13，契约测试 34 项全过
+node scripts/sync-upstream.mjs --check
+                             # 当前 0.4.13 / 最新 0.4.13
+```
+
+注意事项：
+
+- Windows 上升级或 `npm ci` 前要先停桌宠 daemon（`POST /shutdown`），否则 Electron 占用 `node_modules/dsh-pet` 会报 `EBUSY`；TUI 随后会自动拉起新 daemon。
+- 0.4.13 的 opencode Go 已原生支持 `x-opencode-session`；适配层仍保留本机转接头，用于自报 UA、稳定会话 ID，并兼容 `opencode` / 自定义 provider 与旧版回退。

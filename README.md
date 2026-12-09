@@ -111,11 +111,20 @@ Provider → Base URL 映射（`opencode.json` 里 provider 的 `settings.baseUR
 - `deepseek*` → `https://api.deepseek.com/v1`
 - 密钥：优先 `opencode auth export` 的 per-provider 凭证（多账号里取 `active`），回退 `auth.json` / `OPENCODE_GO_API_KEY` / `DEEPSEEK_API_KEY`
 
+standalone 0.4.13 起 AI 设置按服务商分栏（`service` / `profiles` / `keys`），适配层映射为：
+
+| OpenCode provider | `service` | 密钥栏 |
+| --- | --- | --- |
+| `cmdc-*` / `commandcode` | `commandcode` | `COMMANDCODE_API_KEY` |
+| `opencode-go` | `opencode-go` | `OPENCODE_GO_API_KEY` |
+| `deepseek*` | `deepseek-official` | `DEEPSEEK_API_KEY` |
+| 其他 / 自定义网关 | `custom` | `CUSTOM_API_KEY` |
+
 ### OpenCode 官方订阅（OAuth，无需导出 key）
 
 `opencode auth export` 里的 `type: "oauth"` 记录本身就带 `access`（`st_…`）与 `refresh`，适配层直接把它当 Bearer 用 —— **不需要**手动导出或复制 API key。
 
-只有一处需要额外处理：Go 推理接口强制要求每次请求带 `x-opencode-session`（稳定会话 ID，见[官方说明](https://opencode.ai/docs/go/#where-can-i-use-it)），而 dsh-pet standalone 的 AI 传输层只发 `authorization` / `content-type` / `accept`，设置 schema 是 strict 的、没有自定义头字段。为不改上游源码，适配层在**本机回环**起一个小转接头：
+Go 推理接口强制要求每次请求带 `x-opencode-session`（稳定会话 ID，见[官方说明](https://opencode.ai/docs/go/#where-can-i-use-it)）。dsh-pet 0.4.13 起上游会按服务商自动补这个头；适配层仍保留**本机回环**转接头，用于自报 UA、复用稳定会话 ID，并兼容 `opencode` / 自定义 provider 与旧版上游回退：
 
 ```
 dsh-pet standalone ──Bearer st_…──▶ 127.0.0.1:<随机端口>/v1/chat/completions
@@ -134,10 +143,10 @@ dsh-pet standalone ──Bearer st_…──▶ 127.0.0.1:<随机端口>/v1/chat
 
 行为细节：
 
-- 同一 endpoint 只换模型 → 只 patch `model + apiKey`，保留 baseUrl / 自动碎碎念等设置；
-- 换 provider/endpoint → 整份更新；首次配置会打开自动碎碎念（300s）；
+- 同一服务商/endpoint 只换模型或账号 → 只 patch 该服务商的 `profiles[service] + keys[keyName]`，保留其它服务商与设置；
+- 换 provider/服务商 → 带上 `service` 写入对应分栏；首次配置会打开自动碎碎念（300s）；
 - 当前模型没有配置/凭证 → **保持上一份 AI 设置**并写日志（不会把宠物弄哑）；`/pet-balance` 会明确提示 `credential-missing`；
-- `/pet-ai` 页面主要用于 baseURL / 密钥 / 自动碎碎念；**模型字段会被跟随逻辑覆盖**，切模型请用 OpenCode 的 `/models`；
+- `/pet-ai` 页面按服务商维护 profile / 密钥；**模型字段会被跟随逻辑覆盖**，切模型请用 OpenCode 的 `/models`；
 - 多 TUI / 多会话只有一个宠物，不能给每个会话配一只不同的宠物；宠物永远跟随当前展示的那条会话。
 
 ### 桌面右键菜单
@@ -149,7 +158,7 @@ OpenCode 没有 DSH 的“网页端 / 打开软件”，所以适配层会对桌
 | 打开 AI 设置（standalone） | 保留（与 `/pet-ai` 打开的是同一页） |
 | 查看余额 | 内置项移除，改到「更多 → 查看余额」（由插件查询并驱动动画/气泡） |
 | 显示位置 | 移除（OpenCode 只有桌面端；显隐用 `/pet`） |
-| 待办事项 / 碎碎念 / 对话 | 保留（上游 0.4+ 新增待办；AI 走 host 原生 `/whisper`、`/chat`） |
+| 待办事项 / 查询天气 / 碎碎念 / 对话 | 保留（上游 0.4+ 新增待办与天气；AI 走 host 原生 `/whisper`、`/chat`） |
 | 回到初始位置 / 重载配置 / 动作 | 保留 |
 
 裁剪是幂等的运行时补丁（`src/menu-patch.mjs`），契约测试会检查 marker；上游 0.4+ 已把菜单从 `sprite.js` 拆到 `sprite/menu.js`，补丁会自动选择新版文件并兼容旧版内联结构。
@@ -178,6 +187,8 @@ node scripts/verify-upstream.mjs          # 当前版本契约测试（基线）
 node scripts/sync-upstream.mjs --latest   # 装最新；失败自动回滚
 ```
 
+仓库的 `.npmrc` 设置了 `legacy-peer-deps=true`：`dsh-pet` 的 peerDependencies 是给 DSH 宿主用的，oc-pet 只消费 standalone CLI，不需要在本地安装这些宿主包，也避免上游升级时的 peer 版本冲突。
+
 `verify-upstream.mjs` 会用临时 `DSH_HOME` + `display:web` 起一个**不弹窗**的 standalone，验证：
 
 - 包内入口文件存在 + 菜单裁剪 marker；
@@ -193,7 +204,7 @@ node scripts/sync-upstream.mjs --latest   # 装最新；失败自动回滚
 
 ## 已验证 / 未完成
 
-已验证（2026-11-06，Windows + OpenCode 2.2.5 + dsh-pet 0.4.4；功能基线 2026-10-24 / OpenCode 2.1.x）：
+已验证（2026-12-09，Windows + OpenCode 2.4.6 + dsh-pet 0.4.13；功能基线 2026-10-24 / OpenCode 2.1.x）：
 
 - CLI 插件加载、Bun 运行时、`spawn`、文件系统；
 - 事件流 → 6 档工作状态：`idle → working → result → success` 真实会话跑通；
@@ -205,7 +216,7 @@ node scripts/sync-upstream.mjs --latest   # 装最新；失败自动回滚
 - 官方订阅（OAuth）：`/standalone-ai/test` 返回 `ok:true`、`/whisper` 真实碎碎念成功、`/zen/go/v1/usage` 读到订阅用量；全程未导出任何 key；
 - 复用 / 拉起 / 正常停 / 强杀 watchdog 兜底；
 - 项目发现、`cli.json` 本地目录两种加载路径；
-- 上游 0.4.4：契约测试 34 项全过；菜单拆分到 `sprite/menu.js` 后补丁正常；模型同步改用 `hasKey` 判定并去掉已删除的 `enabled` 字段。
+- 上游 0.4.13：契约测试 34 项全过；菜单标签改用 `S.MENU_LABELS` 后补丁正常；AI 设置迁移到 `service + profiles + keys` 分栏，模型同步已适配；`npm ci` 在 `.npmrc` 下可复现。
 
 未完成 / 已知边界：
 

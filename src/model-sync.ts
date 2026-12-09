@@ -11,14 +11,49 @@ interface RootClient {
   postJson<T>(path: string, body: unknown, timeoutMs?: number): Promise<T>
 }
 
+type SettingsService = "custom" | "deepseek-official" | "opencode-go" | "commandcode"
+
+interface ServiceProfile {
+  protocol: "openai-compatible" | "anthropic"
+  baseUrl: string
+  model: string
+}
+
 interface AiSettings {
   hasKey?: boolean
+  service?: SettingsService
   model?: string
   baseUrl?: string
+  profiles?: Partial<Record<SettingsService, ServiceProfile>>
+  savedKeys?: string[]
   automaticWhispers?: boolean
   whisperIntervalSec?: number
   maxTokens?: number
   timeoutMs?: number
+}
+
+const KEY_NAMES: Record<SettingsService, string> = {
+  custom: "CUSTOM_API_KEY",
+  "deepseek-official": "DEEPSEEK_API_KEY",
+  "opencode-go": "OPENCODE_GO_API_KEY",
+  commandcode: "COMMANDCODE_API_KEY",
+}
+
+/**
+ * OpenCode provider → standalone 0.4.13 的「服务商 + 密钥栏」。
+ * 只有上游内置的三家复用固定 id；其余（含 opencode Zen、私有网关）落到 custom。
+ */
+function settingsTarget(providerID: string): { service: SettingsService; keyName: string } {
+  if (providerID === "commandcode" || providerID.startsWith("cmdc-")) {
+    return { service: "commandcode", keyName: KEY_NAMES.commandcode }
+  }
+  if (providerID === "opencode-go") {
+    return { service: "opencode-go", keyName: KEY_NAMES["opencode-go"] }
+  }
+  if (providerID.startsWith("deepseek")) {
+    return { service: "deepseek-official", keyName: KEY_NAMES["deepseek-official"] }
+  }
+  return { service: "custom", keyName: KEY_NAMES.custom }
 }
 
 export interface ModelSyncDeps {
@@ -49,9 +84,9 @@ function fingerprint(key: string): string {
  *   没有活跃/终态会话时，回落到当前 TUI 的 context.ui.model.current()。
  *
  * 主实例每 5s 读一次 OpenCode 配置/凭据并对比 standalone AI 设置：
- *   - 同一 endpoint、模型变化 → 只 patch model + apiKey（保留 baseUrl/其它设置）
- *   - endpoint 变化 → 整份更新（provider 切了）
- *   - 首次 / 没有 key → 整份写入并打开自动碎碎念
+ *   - 同一服务商/endpoint → 只 patch 它的 profiles[service] + keys[keyName]
+ *   - 服务商/endpoint 变化 → 带上 service 写入对应分栏
+ *   - 首次 / 目标密钥栏没有 key → 整份写入并打开自动碎碎念
  * 这样多会话用不同模型时，宠物会跟着「当前展示的会话」切换；
  * OpenCode 配置热重载后，最迟 5s 跟上。
  */
@@ -103,19 +138,29 @@ export function createModelSync(deps: ModelSyncDeps): ModelSync {
         current = undefined
       }
 
-      // 上游 0.4 起设置 schema 删掉了 enabled（strict 模式会拒绝该字段）；
-      // AI 是否可用改由 hasKey + baseUrl/model 判断。
-      const configured = current?.hasKey === true
-      const sameEndpoint = configured && current?.baseUrl === resolved.baseUrl
-      const first = !configured
+      // 0.4.13 起设置改为「服务商 + profiles + keys」分栏，strict schema 不再接受
+      // 顶层 model / apiKey；同一个 endpoint 只补该服务商的 profile 与密钥。
+      const target = settingsTarget(resolved.providerID)
+      const profile: ServiceProfile = {
+        protocol: resolved.protocol,
+        baseUrl: resolved.baseUrl,
+        model: resolved.model,
+      }
+      const sameService = current?.service === target.service
+      const keySaved =
+        current?.savedKeys?.includes(target.keyName) === true || (sameService && current?.hasKey === true)
+      const sameEndpoint = sameService && keySaved && current?.baseUrl === resolved.baseUrl
+      const first = !keySaved
 
+      const write = {
+        profiles: { [target.service]: profile },
+        keys: { [target.keyName]: resolved.apiKey },
+      }
       const body = sameEndpoint
-        ? { model: resolved.model, apiKey: resolved.apiKey }
+        ? write
         : {
-            protocol: resolved.protocol,
-            baseUrl: resolved.baseUrl,
-            model: resolved.model,
-            apiKey: resolved.apiKey,
+            ...write,
+            service: target.service,
             automaticWhispers: first ? true : (current?.automaticWhispers ?? true),
             whisperIntervalSec: current?.whisperIntervalSec ?? 300,
             maxTokens: current?.maxTokens ?? 1024,
