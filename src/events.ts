@@ -1,5 +1,15 @@
-import { truncate } from "./config"
-import type { PetWorkState, WorkSnapshot } from "./work-status"
+export type PetWorkState = "thinking" | "working" | "result" | "waiting" | "success" | "error"
+
+export interface WorkSnapshot {
+  state: PetWorkState
+  task?: string
+}
+
+function truncate(text: string, max = 40): string {
+  const clean = text.replace(/\s+/g, " ").trim()
+  const points = Array.from(clean)
+  return points.length <= max ? clean : `${points.slice(0, max - 1).join("")}…`
+}
 
 /**
  * OpenCode 事件 → dsh-pet 的 6 档工作状态。

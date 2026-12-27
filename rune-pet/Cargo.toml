@@ -1,0 +1,48 @@
+[package]
+name = "rune-pet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Rune native desktop pet process for oc-pet"
+license = "MIT"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "rune-pet"
+path = "src/main.rs"
+
+[dependencies]
+rune-notify = { git = "https://github.com/anomalyco/rune.git", rev = "46d482a99c575cacd11a435662526dd2b35d618f", package = "rune-notify" }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "46d482a99c575cacd11a435662526dd2b35d618f", package = "rune", default-features = false, features = [
+  "full-runtime",
+  "desktop-shell",
+  "embedded-fonts",
+  "text-full",
+  "text-edit",
+  "accessibility",
+  "animated",
+  "png",
+  "webp",
+  "gif",
+  "svg",
+  "icons",
+  "animated-icons",
+  "json",
+  "cpu-boot",
+  "uber-shaders",
+  "css-grid",
+  "virtual-list",
+  "layer-effects",
+  "x11",
+  "wayland-csd-frame",
+  "wayland-csd-title",
+] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 2
+lto = false
+debug = false

@@ -1,263 +1,139 @@
 # oc-pet
 
-OpenCode 的桌宠适配层：**不改 `dsh-pet` 上游源码**，复用它的桌面渲染（Electron 透明置顶窗）、106 段动画素材与宿主半侧，把 OpenCode 的会话事件映射成宠物的工作状态。
+OpenCode 原生桌宠插件：**桌面宠物由 Rust + Rune 原生进程实现，不依赖 Electron，也不再依赖 `dsh-pet` npm 包 / standalone daemon。**
 
-## 为什么不是 TUI 内嵌
+- **server 部分（`.`）**：运行在 OpenCode server 中，托管唯一的桌面宠物进程、订阅 OpenCode 事件、提供 AI / 余额 / 碎碎念 / 对话 / RPC。
+- **TUI 部分（`./tui`）**：OpenCode 原生 UI 客户端：`/pet*` 命令、系统通知；`/pet-ai` 会请求桌面端弹出原生 AI 设置窗（桌宠未运行时退回 OpenCode 原生对话框）。
+- **桌面宠物（`rune-pet/`）**：Rune 原生透明置顶窗（多屏 / DPI / 拖拽甩抛 / 右键菜单 / 待办 / 笔记 / 对话 / 天气 / 配图 / 睡觉 / 动作 / 托盘 / 原生设置窗），与宿主通过 stdin/stdout bridge 协议通信。
+- **单实例**：OpenCode server 启动即拉起桌宠进程（TUI 与桌面端共用）；桌宠进程带跨 server 单实例锁；生命周期跟随 OpenCode server / 插件。
 
-`dsh-pet` 的宠物是 DOM + VP9-Alpha 视频 + 无边框透明置顶窗 + 跨屏拖拽/抛掷 + 右键菜单；OpenCode TUI 是终端单元格渲染，无法承载这些。OpenCode 的 Web UI 也没有文档化的 UI 插件扩展点。
+## 安装 / 加载
 
-所以本适配层是：
+本包同时有 server 与 TUI 两部分，**必须通过 `opencode.json(c)` 的 `plugins`（或 `.opencode/plugins` 目录）加载**，这样 OpenCode server 才会加载 server 端并统一托管桌宠：
 
+```jsonc
+// project/opencode.json 或 ~/.config/opencode/opencode.json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./path/to/oc-pet"] // 或 npm 包名；也支持相对/绝对目录、file://
+}
 ```
-OpenCode TUI / 后台服务
-  │  CLI 插件（setup/cleanup + data.listen 事件流）
-  ▼
-dsh-pet-standalone（独立 daemon，Node 子进程）
-  │  runtime 文件里的 port + token
-  ▼
-dsh-pet 宿主半侧 + Electron 透明置顶窗
+
+> ⚠️ 不要只放在 `cli.json` 的 `plugins` 里：`cli.json` 只加载 TUI-only 包，不会加载本插件的 server 端。
+> 如果之前把本目录写进了 `cli.json`，请从 `cli.json` 移除，避免 TUI 部分重复加载。
+
+可选插件选项：
+
+```jsonc
+{
+  "plugins": [{ "package": "./path/to/oc-pet", "options": { "autoStartDesktop": true } }]
+}
 ```
 
-效果 = DSH 的「桌面模式」：动画链、点击/拖拽/甩抛、右键菜单、多开、自定义素材都保留；**没有**「嵌在网页右上角」的浮层（OpenCode 没有这个容器）。
+`autoStartDesktop: false` 可只加载逻辑/命令、不自动拉起桌面窗（之后可用 `/pet` 显示）。
 
-## 已验证的加载方式
+### 运行前提
 
-### 1. 项目内发现（本地开发最稳）
+- Node.js `>= 22.12.0`，安装依赖后运行 `npm run typecheck` 可做类型检查。
+- **Rune 桌宠可执行文件**：在 `rune-pet/` 下构建（见下），或通过环境变量 `OC_PET_RUNE_PATH` 指向 `rune-pet.exe`。宿主默认查找 `rune-pet/target/.../{release,debug}/rune-pet.exe`、`rune-pet/rune-pet.exe`、`rune-pet/bin/rune-pet.exe`。
+- **动画素材**：仓库提交 `assets/webm/` 源素材（约 55 MB）；Rune 播放所需的 `assets/rune-anim/*.webp` 是可再生产物，不提交到 git，首次克隆后运行：
 
-先把插件装进项目（会同时装上 `dsh-pet` 及其依赖）：
+  ```sh
+  npm run build:rune-anim   # 需要 PATH 中有带 libvpx-vp9 与 libwebp_anim 的 ffmpeg
+  ```
+
+  发布包 / 发布 zip 应包含生成后的 `assets/rune-anim` 与编译好的 `rune-pet.exe`。
+
+## 构建 Rune 桌宠
 
 ```sh
-npm install /path/to/oc-pet
-# 或：npm link /path/to/oc-pet && npm link oc-pet
+cd rune-pet
+cargo build --release
 ```
 
-然后：
+- 需要 Rust `>= 1.99`（见 `rune-pet/Cargo.toml` 的 `rust-version`）。
+- `rune` / `rune-notify` 依赖固定在上游 `anomalyco/rune` 的提交 `46d482a99c575cacd11a435662526dd2b35d618f`（Cargo git 依赖，无需额外克隆）。
+- 标准 Windows / CI 环境（MSVC 工具链）直接 `cargo build --release`，产物在 `rune-pet/target/release/rune-pet.exe`。
+- 模块结构、开发检查（fmt / clippy / test）、无 MSVC 环境的 windows-gnu 兜底见 [`rune-pet/README.md`](rune-pet/README.md)。
 
-```ts
-// <project>/.opencode/plugins/oc-pet/tui.ts
-export { default } from "oc-pet/tui"
-```
+## 数据目录与迁移
 
-已实测：TUI 启动时 `setup` 执行、事件订阅生效、重载/退出会 cleanup。
+不再使用 `$DSH_HOME/dsh-pet` 作为主目录，改为：
 
-### 2. 全局 `cli.json`（CLI-only，连远程 server 也生效）
+- Windows: `%USERPROFILE%\.config\opencode\oc-pet`（遵循 `XDG_CONFIG_HOME`）
+- 可用环境变量 `OC_PET_DATA_DIR` 覆盖
 
-```jsonc
-// ~/.config/opencode/cli.json（Windows: %USERPROFILE%\.config\opencode\cli.json）
-{
-  "$schema": "https://opencode.ai/v2/cli.json",
-  "plugins": ["D:/path/to/oc-pet"]   // 本地目录；包根有 tui.ts
-}
-```
+首次启动会自动从旧 `~/.dsh/dsh-pet`（或 `$DSH_HOME/dsh-pet`）**复制** `main-config.jsonc`、`memory.json`、`todos.json`、`notes.json` 到新目录（不删除旧文件）。
 
-已实测。发布到 npm 后可以写 `"oc-pet"`（需要先去掉 `private` 并发布）。
-
-> ⚠️ **全局 `cli.json` 会热加载进所有正在运行的 TUI**。实验时建议用项目级 `.opencode/plugins`，或设置隔离的 `XDG_CONFIG_HOME`。
-
-### 3. `opencode.json` 的 `plugins`
-
-```jsonc
-{
-  "plugins": [{ "package": "oc-pet", "options": { "keepAlive": false } }]
-}
-```
-
-CLI 会从 server 的插件列表里取 `./tui`。注意：**后台服务会缓存插件列表**，改完需要 `opencode reload` 或重启服务；实测不如前两种直接。
-
-## 选项
-
-```jsonc
-{
-  "package": "oc-pet",
-  "options": {
-    "dshHome": "C:/Users/you/.dsh", // 默认 $DSH_HOME 或 ~/.dsh
-    "port": 3080,                   // 不传则由上游从 3080 起顺延
-    "keepAlive": false,             // true = 关掉所有 TUI 后宠物继续留着
-    "workStatus": true,             // false = 只启动宠物，不做事件映射
-    "debug": false,                 // 详细日志
-    "traceEvents": false            // 记录每条事件类型（排查映射）
-  }
-}
-```
-
-日志：`$DSH_HOME/dsh-pet/opencode-adapter.log`（超过 1 MB 自动截断）。
+- 配置文件：`<数据目录>/main-config.jsonc`
+- AI 设置：`<数据目录>/ai-settings.json`
+- 宿主日志：`<数据目录>/logs.txt`；TUI 适配层日志：`<数据目录>/opencode-adapter.log`
 
 ## 命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `/pet` | 显示 / 隐藏桌宠（写 `display`，不重启 daemon） |
-| `/pet-status` | 当前档位、任务气泡、会话数、daemon 端口 |
-| `/pet-balance` | 立即查询并展示余额（档位动画 + 头顶气泡） |
-| `/pet-whisper` | 让桌宠立即碎碎念一句（说话动画 + 气泡） |
-| `/pet-chat <一句话>` | 与桌宠对话（回复走气泡，记忆持久化） |
-| `/pet-ai` | 打开 standalone AI 设置页（模型 / Base URL / 密钥） |
-| `/pet-stop` | 停止 daemon（重新打开 TUI 可再次启动） |
+| `/pet` | 显示 / 隐藏桌宠（修改 `display` 并重启桌宠进程；`/pet-stop` 后用它重新拉起） |
+| `/pet-status` | 当前档位、任务、会话数、模型 |
+| `/pet-balance` | 查询并展示余额（档位动画 + 气泡） |
+| `/pet-whisper` | 立即碎碎念一句（说话动画 + 气泡） |
+| `/pet-chat <一句话>` | 与桌宠对话（记忆持久化在 `<数据目录>/memory.json`） |
+| `/pet-ai` | 打开**桌面原生 AI 设置弹窗**（桌宠未运行时退回 OpenCode 原生对话框） |
+| `/pet-stop` | 停止桌面宠物进程（server 仍在跑，输入 `/pet` 可重新显示） |
 
-### 模型跟随 / AI 配置
+## 原生设置窗
 
-宠物是**单实例全局桌宠**，所以它的“脑子”跟随**它正在展示的那条会话**：
+桌面右键菜单「打开 AI 设置」或 `/pet-ai` 会在宠物所在屏幕、紧邻宠物的位置弹出无边框设置窗（自绘可拖动标题栏、自定义最小化/关闭，跟随系统深色/浅色主题），不再是浏览器页面或 TUI 对话框。侧栏按分组分页，**每页单独保存**：
 
-- 每个会话的模型从 `session.step.started` / `session.model.selected` 记录；
-- 多会话使用不同模型时，宠物跟随**最近活跃的那条**（也就是工作状态正在展示的那条）；
-- 没有活跃/终态会话时，回落到主 TUI 的 `context.ui.model.current()`；
-- 主实例每 5s 对比一次 OpenCode 配置/凭据和 standalone AI 设置，变化后在 5s 内切换；
-- OpenCode 配置热重载（改 `opencode.json` / `auth.json`）也会被这轮同步读到。
+- **AI 设置**：
+  - **AI 来源**：跟随 OpenCode（默认，使用当前会话 / 默认模型与 OpenCode 凭证，包括官方订阅 OAuth）或自定义服务商（自定义 / DeepSeek 官方 / opencode Go / commandcode + OpenAI 兼容 / Anthropic 协议 + Base URL + 模型 + 分服务商密钥）。选择自定义后自动进入连接页；跟随 OpenCode 时隐藏连接表单。
+  - **模型连接**：接口协议、Base URL、模型（可向端点拉取模型列表并搜索选择）、API 密钥（只写不回显、可删除）、测试连接、查询余额。
+  - **碎碎念**：自动碎碎念开关、间隔、最大输出 Token、超时时间。
+- **桌宠配置**（每页独立保存，始终提交完整 `pets`）：宠物与位置、行为与开关、外观与字体、拖拽与手感、动作频率、对话与记忆、余额与环境、高级（落盘位置与恢复默认）。
 
-Provider → Base URL 映射（`opencode.json` 里 provider 的 `settings.baseURL` 优先）：
+窗口数据经 bridge 调用宿主路由（`/config`、`/ai/settings`、`/ai/settings/test`、`/ai/settings/models`、`/ai/settings/balance` 等）；AI 设置保存在 `<数据目录>/ai-settings.json`（0600 权限）；RPC 不向客户端回传明文 key。
 
-- `cmdc-*` / `commandcode` → `https://api.commandcode.ai/provider/v1`
-- `opencode-go` → `https://opencode.ai/zen/go/v1`
-- `deepseek*` → `https://api.deepseek.com/v1`
-- 密钥：优先 `opencode auth export` 的 per-provider 凭证（多账号里取 `active`），回退 `auth.json` / `OPENCODE_GO_API_KEY` / `DEEPSEEK_API_KEY`
+## 桌面右键菜单
 
-standalone 0.4.13 起 AI 设置按服务商分栏（`service` / `profiles` / `keys`），适配层映射为：
+打开 AI 设置、查询天气、待办事项、笔记、碎碎念、对话、动作（按配置分类）、睡觉 / 起来、重载配置、回到初始位置、隐藏桌宠、退出桌宠。
 
-| OpenCode provider | `service` | 密钥栏 |
-| --- | --- | --- |
-| `cmdc-*` / `commandcode` | `commandcode` | `COMMANDCODE_API_KEY` |
-| `opencode-go` | `opencode-go` | `OPENCODE_GO_API_KEY` |
-| `deepseek*` | `deepseek-official` | `DEEPSEEK_API_KEY` |
-| 其他 / 自定义网关 | `custom` | `CUSTOM_API_KEY` |
+## 工作状态 / 模型跟随
 
-### OpenCode 官方订阅（OAuth，无需导出 key）
+- server 端订阅 OpenCode 事件，映射为 6 档状态（`thinking / working / result / waiting / success / error`），通过宿主 `/work-status` 驱动桌宠动画与气泡文案。
+- 宠物 AI 默认跟随最近活跃会话的模型（`session.step.started` / `session.model.selected`），无活跃会话时回落到 OpenCode 默认模型。
+- 余额查询：优先使用 OpenCode auth（`opencode auth export` / `auth.json` / 环境变量），复用本仓库移植的 commandcode / opencode-go / deepseek-official provider 解析。
 
-`opencode auth export` 里的 `type: "oauth"` 记录本身就带 `access`（`st_…`）与 `refresh`，适配层直接把它当 Bearer 用 —— **不需要**手动导出或复制 API key。
+## 目录
 
-Go 推理接口强制要求每次请求带 `x-opencode-session`（稳定会话 ID，见[官方说明](https://opencode.ai/docs/go/#where-can-i-use-it)）。dsh-pet 0.4.13 起上游会按服务商自动补这个头；适配层仍保留**本机回环**转接头，用于自报 UA、复用稳定会话 ID，并兼容 `opencode` / 自定义 provider 与旧版上游回退：
-
-```
-dsh-pet standalone ──Bearer st_…──▶ 127.0.0.1:<随机端口>/v1/chat/completions
-                                          │ 补 x-opencode-session + UA
-                                          ▼
-                          https://opencode.ai/inference/go/openai/v1/…
-```
-
-- 只监听 `127.0.0.1`，只代理 `/v1/*`；token 每次请求现取（OpenCode 自己刷新后 5s 内跟上）；
-- 会话 ID 持久化在 `$DSH_HOME/dsh-pet/zen-session-id`（官方要求「稳定会话 ID」，影响路由与 prompt 缓存）；
-- 生命周期跟随 TUI：插件 cleanup 时关闭（`keepAlive=true` 且 TUI 全关后，宠物还在但 AI 会不可用，重开 TUI 恢复）；
-- 启动日志：`Zen 转接头就绪：http://127.0.0.1:xxxxx/v1 → …`；`OpenCode 官方凭证：oauth 订阅`；
-- 余额：`GET /zen/go/v1/usage` 只需 Bearer，无需转接头，`/pet-balance` 直接读订阅用量。
-
-> 官方 Go 文档明确允许「OpenCode 以外的 coding agent」接入，要求自报 UA 并带稳定会话头；转接头正是按这个要求补的（`user-agent: oc-pet/0.1.1 …`）。
-
-行为细节：
-
-- 同一服务商/endpoint 只换模型或账号 → 只 patch 该服务商的 `profiles[service] + keys[keyName]`，保留其它服务商与设置；
-- 换 provider/服务商 → 带上 `service` 写入对应分栏；首次配置会打开自动碎碎念（300s）；
-- 当前模型没有配置/凭证 → **保持上一份 AI 设置**并写日志（不会把宠物弄哑）；`/pet-balance` 会明确提示 `credential-missing`；
-- `/pet-ai` 页面按服务商维护 profile / 密钥；**模型字段会被跟随逻辑覆盖**，切模型请用 OpenCode 的 `/models`；
-- 多 TUI / 多会话只有一个宠物，不能给每个会话配一只不同的宠物；宠物永远跟随当前展示的那条会话。
-
-### 桌面右键菜单
-
-OpenCode 没有 DSH 的“网页端 / 打开软件”，所以适配层会对桌面 helper 做一次**菜单裁剪**（只改 UI，不改业务）：
-
-| 项 | 处理 |
-| --- | --- |
-| 打开 AI 设置（standalone） | 保留（与 `/pet-ai` 打开的是同一页） |
-| 查看余额 | 内置项移除，改到「更多 → 查看余额」（由插件查询并驱动动画/气泡） |
-| 显示位置 | 移除（OpenCode 只有桌面端；显隐用 `/pet`） |
-| 待办事项 / 查询天气 / 碎碎念 / 对话 | 保留（上游 0.4+ 新增待办与天气；AI 走 host 原生 `/whisper`、`/chat`） |
-| 回到初始位置 / 重载配置 / 动作 | 保留 |
-
-裁剪是幂等的运行时补丁（`src/menu-patch.mjs`），契约测试会检查 marker；上游 0.4+ 已把菜单从 `sprite.js` 拆到 `sprite/menu.js`，补丁会自动选择新版文件并兼容旧版内联结构。
-
-## 生命周期
-
-| 场景 | 行为 |
-| --- | --- |
-| 第一次启动 TUI | 没有 daemon → `node lib/standalone.js` 拉起，宠物出现 |
-| 再开一个 TUI | 复用同一个 daemon（租约计数），不会多一只 |
-| 正常退出 / 插件重载 | cleanup 清工作状态；最后一个 TUI 退出后按 `keepAlive` 停或留 |
-| TUI 崩溃 / 被强杀 | 独立 watchdog 2s 内发现，清状态；需要时停 daemon、删 stale runtime |
-| 只跑 `opencode serve` / Web UI | 默认不显示（CLI 插件不加载） |
-| 连远程 server | CLI 插件仍在本机跑，事件来自远程会话，宠物出现在本机 |
-
-前提：本机有 **Node.js ≥ 22.12**（上游 standalone 的 `engines`）。首次运行上游会自动下载 Electron（约 110–140 MB，缓存在 `~/.dsh/electron`），之后启动约 1–2s。
-
-## 上游同步（重点）
-
-不 fork、不复制源码、不改 `node_modules`。升级流程：
-
-```sh
-cd oc-pet
-node scripts/sync-upstream.mjs --check    # 当前 vs latest
-node scripts/verify-upstream.mjs          # 当前版本契约测试（基线）
-node scripts/sync-upstream.mjs --latest   # 装最新；失败自动回滚
-```
-
-仓库的 `.npmrc` 设置了 `legacy-peer-deps=true`：`dsh-pet` 的 peerDependencies 是给 DSH 宿主用的，oc-pet 只消费 standalone CLI，不需要在本地安装这些宿主包，也避免上游升级时的 peer 版本冲突。
-
-`verify-upstream.mjs` 会用临时 `DSH_HOME` + `display:web` 起一个**不弹窗**的 standalone，验证：
-
-- 包内入口文件存在 + 菜单裁剪 marker；
-- runtime 文件字段（`pid` / `port` / `token`）；
-- `/health`、`/config`、`/state`；
-- `/work-status` POST + DELETE；
-- `/lock` → `/anim` → `/broadcast` → `/lock/release`；
-- `/menu/item` 注册 / 查询 / 删除；
-- `/standalone-ai/settings` GET + POST（模拟模型同步负载，校验 strict schema）；
-- `/pet-display`、`/shutdown`。
-
-全部通过才允许升级。细节与破坏性变更处理见 [`docs/UPSTREAM-SYNC.md`](docs/UPSTREAM-SYNC.md)。
-
-## 已验证 / 未完成
-
-已验证（2026-12-09，Windows + OpenCode 2.4.6 + dsh-pet 0.4.13；功能基线 2026-10-24 / OpenCode 2.1.x）：
-
-- CLI 插件加载、Bun 运行时、`spawn`、文件系统；
-- 事件流 → 6 档工作状态：`idle → working → result → success` 真实会话跑通；
-- 余额：真实 Command Code 额度（`5h额度已用 3%`）+ `余额-数金皱眉` 动画 + 气泡；
-- 碎碎念：AI 生成成功（含表情包配图）；
-- 对话：AI 回复成功并写入气泡；
-- 桌面菜单裁剪 + 「更多 → 查看余额」第三方菜单点击；
-- 系统通知：已接入 `context.attention.notify`（主实例 / `when: blurred`；真实 toast 未做失焦自动化验证）；
-- 官方订阅（OAuth）：`/standalone-ai/test` 返回 `ok:true`、`/whisper` 真实碎碎念成功、`/zen/go/v1/usage` 读到订阅用量；全程未导出任何 key；
-- 复用 / 拉起 / 正常停 / 强杀 watchdog 兜底；
-- 项目发现、`cli.json` 本地目录两种加载路径；
-- 上游 0.4.13：契约测试 34 项全过；菜单标签改用 `S.MENU_LABELS` 后补丁正常；AI 设置迁移到 `service + profiles + keys` 分栏，模型同步已适配；`npm ci` 在 `.npmrc` 下可复现。
-
-未完成 / 已知边界：
-
-- **无 Node 环境**：standalone 需要 Node；后续可改用 Electron app 入口或打包 Node runtime。
-- **与 DSH in-process 同时运行**：可能各起一只（standalone 的 runtime 文件只覆盖 standalone 形态）。
-- **Web 浮层**：不做，OpenCode 无对应容器。
-- **模型跟随是单宠物口径**：多会话不同模型时，宠物跟随最近活跃会话；不是每个会话一只。
-- **provider 凭证来源**：优先 `opencode auth export`（多账号 per-provider；`type: "key"` 与 `type: "oauth"` 都认，后者是官方订阅的 `st_…`），回退 `auth.json` / 环境变量；export 不可用时用 `/pet-ai` 手动填。key 缓存 30s。
-- **官方订阅经本机转接头**：`opencode-go` 等 `opencode` 系 provider 的 OAuth 凭证必须走回环代理补 `x-opencode-session`（见上），代理随 TUI 生命周期；`keepAlive=true` 时 TUI 全关后 AI 暂不可用。
-- **模型同步最多 5s 延迟**；key 热更新最多 30s；`/pet-ai` 里改模型会被跟随逻辑覆盖，切模型请用 `/models`。
-- **菜单裁剪依赖上游菜单结构**：0.4+ 是 `sprite/menu.js`，0.3.x 是内联在 `sprite.js`；上游再改时 `menu-patch.mjs` 会明确报错，需同步更新（契约测试会红）。
-
-详细验证记录见 [`docs/VALIDATION.md`](docs/VALIDATION.md)。
+- `src/server.ts` —— OpenCode server 插件入口（生命周期 / 事件 / AI / RPC / 动作 / 单实例选主）
+- `src/rpc.ts`、`rpc.ts` —— RPC 契约（`oc-pet` 的 state/settings/saveSettings/testAi/action）
+- `src/plugin-tui.ts`、`tui.ts` —— TUI 插件（命令 / 通知 / 桌宠未运行时兜底原生对话框）
+- `src/ai-settings.ts`、`src/pet-ai.ts` —— AI 设置存储与生成（跟随 OpenCode / 自定义 HTTP）
+- `src/host-bootstrap.ts` —— 把桌宠宿主（配置/状态/路由/Rune 进程/轮询）接到 OpenCode server
+- `src/dsh/` —— 从 dsh-pet 0.4.14 移植的 host/shared 逻辑（MIT，见 `THIRD_PARTY_NOTICES.md`），已移除 Electron helper
+- `rune-pet/` —— Rune 原生桌面端（Rust，见 `rune-pet/README.md`）
+- `scripts/build-rune-anim.mjs` —— 由 `assets/webm` 生成 `assets/rune-anim` 的转换脚本
+- `assets/` —— 动画 webm 源素材、字体、表情包、图标、音效与默认配置（来自 dsh-pet，MIT）；`assets/rune-anim/` 为本地生成物（已 gitignore）
+- `src/opencode.ts` —— 只读 OpenCode auth/config 解析（余额/自定义 AI 回退用）
 
 ## 开发
 
 ```sh
-cd oc-pet
 npm install
 npm run typecheck
-npm run verify
-npm run spike:ocpet   # 起一次 TUI + 适配层，检查 daemon / 状态 / 清理
+npm run test:unit
+npm run build:rune-anim   # 可选：生成 Rune 动画素材（需要 ffmpeg）
+
+cd rune-pet
+cargo fmt --all -- --check
+cargo clippy --all-targets --no-deps -- -D warnings
+cargo test
 ```
 
-目录：
+CI（`.github/workflows/ci.yml`）在 `windows-latest` 上跑 Rust fmt / clippy / test，在 `ubuntu-latest` 上跑 Node typecheck / unit test。
 
-- `src/plugin-tui.ts` —— CLI 插件入口
-- `src/daemon.ts` —— standalone 启停、runtime/租约、单例锁、主实例判定
-- `src/events.ts` —— OpenCode 事件 → 6 档状态
-- `src/work-status.ts` —— `/work-status` 客户端 + root/prefix HTTP 封装
-- `src/commands.ts` —— `/pet*` 命令
-- `src/ai.ts` —— 打开 standalone AI 设置页
-- `src/model-sync.ts` —— 活跃会话模型 → standalone AI 设置（5s 同步）
-- `src/opencode.ts` —— 只读 OpenCode auth/config（模型/凭证解析，API key 与 OAuth access 都认）
-- `src/zen-proxy.ts` —— 官方订阅 OAuth 的本机转接头（补 `x-opencode-session`）
-- `src/balance.ts` —— 余额查询 + 档位动画 + 第三方菜单
-- `src/notifier.ts` —— 系统通知（主实例 / 失焦）
-- `src/menu-patch.mjs` —— 桌面右键菜单裁剪
-- `src/watchdog.mjs` —— 强杀兜底
-- `spike/` —— 一次性验证工程（不随包发布）
+## 已知边界
 
-## License
-
-MIT。上游 `dsh-pet` 也是 MIT；本仓库只通过 npm 依赖和运行时 UI 裁剪复用它，不复制其源码。
+- 语音合成 / 识别（TTS / ASR）当前未接入（原配置默认 `voiceEnabled=false`）。
+- 远程 OpenCode server 场景下，桌宠进程运行在 server 所在机器（与 server 同机假设）。
+- 全局单实例锁保证多个 OpenCode server 也只显示一只桌宠；后启动的 server 若被单实例锁拒绝，其命令只会更新本 server 状态。

@@ -1,353 +1,391 @@
 /**
- * OpenCode CLI/TUI 插件入口（package.json 的 exports["./tui"]）。
- *
- * 生命周期：
- *   启动 TUI → setup → 裁菜单 → 确保 standalone daemon → 配置 AI → 订阅事件
- *   正常退出/插件重载 → cleanup → 清空工作状态 → 最后一个 TUI 退出时停 daemon
- *
- * 设计约束：不 import 上游 dsh-pet 的 JS 入口（它依赖三个 DSH 私有包），
- * 只把它当 npm 包里的一支 CLI + 本地 HTTP 服务来用。
+ * OpenCode TUI 插件入口（./tui）：
+ *   - 命令 /pet /pet-status /pet-stop /pet-balance /pet-whisper /pet-chat /pet-ai
+ *   - AI 设置改为 OpenCode 原生弹窗（context.ui.dialog），不再打开浏览器设置页
+ *   - 生命周期/桌面窗/事件/余额全部在 server 端插件（./），TUI 只做原生 UI 客户端
  */
-import { createLogger, resolveOptions } from "./config"
-import {
-  addLease,
-  ensureDaemon,
-  ensureDataDir,
-  isPrimaryInstance,
-  releaseLease,
-  resolveUpstreamRoot,
-  stopDaemon,
-  type PetRuntime,
-} from "./daemon"
-import { WorkStatusReducer } from "./events"
-import { PetHttp, RootHttp, WorkStatusClient } from "./work-status"
-import { registerPetCommands } from "./commands"
-import { cleanupOldWatchdog, startWatchdog } from "./watchdog"
-import { applyMenuPatch, menuFileFor } from "./menu-patch.mjs"
-import { openAiSettings as openAiSettingsPage } from "./ai"
-import { createModelSync } from "./model-sync"
-import { authCredentialFor, authKeyFor, currentModel, refreshAuthExport, resolveAiConfigFor } from "./opencode"
 import { Notifier } from "./notifier"
-import { createBalanceService } from "./balance"
-import { startZenProxy, type ZenProxy } from "./zen-proxy"
+import { createTuiLogger } from "./pet-logger"
+import { OcPetRpc } from "./rpc"
 
-interface PluginContext {
-  options?: unknown
-  app?: { version?: string }
-  location?: { directory?: string }
+interface TuiContext {
+  options?: Record<string, unknown>
+  client: { rpc: (definition: unknown) => any }
+  ui: {
+    toast: { show: (input: { message: string; title?: string; variant?: "info" | "success" | "warning" | "error"; duration?: number }) => void }
+    dialog: any
+  }
   data?: {
-    listen?: (fn: (event: unknown) => void) => () => void
-    on?: (name: string, fn: (event: unknown) => void) => () => void
+    listen?: (fn: (event: { details?: any }) => void) => () => void
+    on?: (name: string, fn: (event: any) => void) => () => void
     session?: { get?: (sessionID: string) => { title?: string } | undefined }
   }
-  ui?: {
-    toast?: { show?: (input: { message: string; variant?: string; title?: string; duration?: number }) => void }
-    model?: { current?: () => unknown }
-  }
-  attention?: {
-    notify?: (input: {
-      title?: string
-      message: string
-      notification?: { when?: "always" | "focused" | "blurred" }
-    }) => Promise<unknown>
-  }
-  keymap?: { layer?: (factory: () => unknown) => unknown }
+  attention?: { notify?: (input: any) => Promise<unknown> }
+  keymap?: { layer?: (factory: () => unknown) => unknown | (() => void) }
+  app?: { version?: string }
+  location?: { directory?: string }
 }
 
-function toast(context: PluginContext, message: string, variant: "info" | "success" | "error" = "info"): void {
-  try {
-    context.ui?.toast?.show?.({ message, variant })
-  } catch {
-    // ignore
-  }
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  const n = Number(String(value ?? "").trim())
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
 }
 
-function listenAll(context: PluginContext, fn: (event: unknown) => void): () => void {
-  const data = context.data
-  if (typeof data?.listen === "function") return data.listen(fn)
-  if (typeof data?.on === "function") {
-    // 兜底：没有 listen 时订阅关键事件（旧版本兼容）
-    const events = [
-      "session.execution.started",
-      "session.execution.succeeded",
-      "session.execution.failed",
-      "session.execution.interrupted",
-      "session.step.started",
-      "session.step.ended",
-      "session.step.failed",
-      "session.tool.called",
-      "session.tool.success",
-      "session.tool.failed",
-      "permission.asked",
-      "session.compaction.failed",
-    ]
-    const stops = events.map((name) => data.on!(name, fn))
-    return () => stops.forEach((stop) => stop())
-  }
-  return () => {}
-}
-
-async function firstPetId(http: PetHttp): Promise<string | undefined> {
-  try {
-    const config = await http.getJson<Record<string, { pets?: Array<{ id?: unknown }> }>>("config")
-    for (const entry of Object.values(config ?? {})) {
-      const pets = entry?.pets
-      if (!Array.isArray(pets) || pets.length === 0) continue
-      const main = pets.find((pet) => pet?.id === "main") ?? pets[0]
-      if (typeof main?.id === "string" && main.id) return main.id
-    }
-  } catch {
-    // ignore
-  }
-  return undefined
-}
-
-interface AiReply {
-  ok: boolean
-  text: string
-  message?: string
-}
+const HELP_RPC = "桌宠服务端未加载：请把本插件加入 opencode.json 的 plugins（或 .opencode/plugins）后重载 OpenCode"
 
 export default {
-  id: "oc-pet",
+  id: "oc-pet.tui",
   async setup(rawContext: unknown): Promise<() => void> {
-    const context = rawContext as PluginContext
-    const options = resolveOptions(context.options)
-    const logger = createLogger(options)
-    logger.info(
-      `setup: oc-pet@0.1.1 opencode=${context.app?.version ?? "?"} ` +
-        `cwd=${context.location?.directory ?? process.cwd()} home=${options.home} keepAlive=${options.keepAlive} ` +
-        `runtime=${process.versions.bun ? `bun ${process.versions.bun}` : "node"}`,
-    )
-    ensureDataDir(options.home)
-
-    // 0) 官方订阅（OAuth）转接头：Go 推理接口强制要 x-opencode-session，
-    //    standalone 传输层加不了自定义头 → 本机回环代理补头（见 zen-proxy.ts）。
-    let zenProxy: ZenProxy | undefined
+    const context = rawContext as TuiContext
+    const logger = createTuiLogger()
     try {
-      zenProxy = await startZenProxy({
-        home: options.home,
-        logger,
-        getToken: () => authKeyFor("opencode"),
-      })
+      logger.info(
+        `setup: location=${JSON.stringify(context.location ?? null)} ui=${JSON.stringify(Object.keys(context.ui ?? {}))} dialog=${JSON.stringify(Object.keys((context.ui as any)?.dialog ?? {}))} client=${JSON.stringify(Object.keys(context.client ?? {}))}`,
+      )
     } catch (error) {
-      logger.warn(`Zen 转接头启动失败（官方订阅的 AI 能力将不可用）：${String(error)}`)
+      logger.warn(`setup 诊断日志失败：${String(error)}`)
     }
-
-    // 凭据来源诊断：OAuth（官方订阅）走 `opencode auth export`，只在 Bun/opencode 运行时可用
-    await refreshAuthExport(true)
-    const openCodeCredential = authCredentialFor("opencode")
-    logger.info(
-      `OpenCode 官方凭证：${openCodeCredential ? (openCodeCredential.oauth ? "oauth 订阅" : "api key") : "未找到"}`,
-    )
-
-    // 1) 桌面菜单裁剪：OpenCode 不需要「显示位置」，内置「查看余额」改走第三方菜单
-    const menuFile = menuFileFor(resolveUpstreamRoot())
-    const patch = applyMenuPatch(menuFile)
-    if (!patch.ok) logger.warn(`桌面菜单裁剪失败：${patch.reason ?? "unknown"}`)
-    else if (patch.applied) logger.info("桌面菜单已裁剪：移除 内置查看余额 / 显示位置")
-
-    // 2) daemon
-    let runtime: PetRuntime
-    let spawned = false
-    try {
-      const ensured = await ensureDaemon(options, logger)
-      runtime = ensured.runtime
-      spawned = ensured.spawned
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      logger.error(`桌宠启动失败：${message}`)
-      toast(context, `桌宠启动失败：${message}`, "error")
-      return () => {}
-    }
-
-    const http = new PetHttp(runtime)
-    if (patch.applied && !spawned) {
-      // 已经在跑的 helper 仍是旧菜单：请宿主重启 helper 让 patch 生效
+    const toast = (
+      message: string,
+      variant: "info" | "success" | "warning" | "error" = "info",
+      duration?: number,
+    ): void => {
       try {
-        await http.postJson("reload", {})
-        logger.info("已请求桌面 Helper 重载（菜单裁剪生效）")
-      } catch (error) {
-        logger.warn(`重载 Helper 失败（菜单裁剪将在下次启动生效）：${String(error)}`)
+        context.ui.toast.show({ message, variant, ...(duration ? { duration } : {}) })
+      } catch {
+        // ignore
       }
     }
 
-    const sessions = addLease(options.home, spawned)
-    logger.info(`daemon pid=${runtime.pid} port=${runtime.port} spawned=${spawned} sessions=${sessions}`)
-
-    // 3) 强杀兜底
-    cleanupOldWatchdog(options.home, logger)
-    startWatchdog(options, runtime, logger)
-
-    // 4) 模型跟随：主实例每 5s 对比 OpenCode 当前活跃会话的模型 + standalone AI 设置
-    const client = new WorkStatusClient(runtime, options, logger)
-    const reducer = new WorkStatusReducer()
-    const rootHttp = new RootHttp(runtime)
-    const modelSync = createModelSync({
-      context,
-      home: options.home,
-      runtime,
-      root: rootHttp,
-      reducer,
-      logger,
-      // 官方订阅走本机转接头；其它 provider 用原 baseUrl
-      resolve: (providerID, modelID) =>
-        resolveAiConfigFor(providerID, modelID, { zenProxyBaseUrl: zenProxy?.url }),
-    })
-    const notifier = new Notifier(context, options.home, logger)
-    const balance = createBalanceService({
-      home: options.home,
-      http,
-      logger,
-      getModel: () => reducer.activeModel() ?? currentModel(context),
-    })
-    try {
-      await modelSync.start()
-    } catch (error) {
-      logger.warn(`模型跟随启动失败：${String(error)}`)
-    }
-    let stopped = false
-    let daemonStopped = false
-    let timer: ReturnType<typeof setInterval> | undefined
-    let stopListen: (() => void) | undefined
-    let disposeCommands: (() => void) | undefined
-
-    const flush = (): void => {
-      if (stopped || daemonStopped) return
-      const snapshot = reducer.snapshot(Date.now())
-      if (snapshot) void client.set(snapshot.state, snapshot.task)
-      else void client.clear()
+    const rpc = context.client.rpc(OcPetRpc)
+    const call = async <T = Record<string, any>>(method: string, input: Record<string, unknown> = {}): Promise<T> => {
+      try {
+        // 必须显式带 location：TUI 客户端默认可能落到 server 的默认目录，那里未必加载了本插件
+        const options = context.location ? { location: context.location } : undefined
+        return (await rpc[method](input, options)) as T
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        throw new Error(message.includes("rpc") ? HELP_RPC : message)
+      }
     }
 
-    if (options.workStatus) {
-      // 只有在没有其他 TUI 共用时才清空外部槽，避免抢掉别人的状态
-      if (sessions === 1) void client.clear(true)
-    }
-    try {
-      stopListen = listenAll(context, (event) => {
-        if (stopped) return
-        if (options.traceEvents) {
-          const details = (event as { details?: { type?: string } })?.details
-          logger.debug(`event: ${details?.type ?? "unknown"}`)
-        }
-        // 通知不依赖 workStatus 开关：即使关了档位联动，系统通知仍然工作
-        notifier.handle(event)
-        if (options.workStatus && reducer.handle(event)) flush()
+    const action = async (type: string, extra: Record<string, unknown> = {}) =>
+      await call<Record<string, any>>("action", { type, ...extra })
+
+    const openAiSettingsInner = async (): Promise<void> => {
+      let current: Record<string, any>
+      try {
+        const response = await call<Record<string, any>>("settings")
+        current = response.settings ?? {}
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error), "error")
+        return
+      }
+
+      const currentMode =
+        current.mode === "custom"
+          ? current.protocol === "anthropic"
+            ? "custom-anthropic"
+            : "custom-openai"
+          : "follow"
+      const mode = await context.ui.dialog.select({
+        title: "桌宠 AI 设置 · 模型来源",
+        current: currentMode,
+        options: [
+          {
+            title: "跟随 OpenCode（推荐）",
+            value: "follow",
+            description: "使用当前会话/默认模型与 OpenCode 凭证，无需单独填 Key",
+          },
+          {
+            title: "自定义 OpenAI 兼容服务",
+            value: "custom-openai",
+            description: "手动填写 Base URL / 模型 / API Key",
+          },
+          {
+            title: "自定义 Anthropic 服务",
+            value: "custom-anthropic",
+            description: "手动填写 Base URL / 模型 / API Key",
+          },
+        ],
       })
+      if (!mode) return
+
+      const next: Record<string, unknown> = { ...current }
+      if (mode === "follow") {
+        next.mode = "follow"
+      } else {
+        next.mode = "custom"
+        next.protocol = mode === "custom-anthropic" ? "anthropic" : "openai-compatible"
+        const baseUrl = await context.ui.dialog.prompt({
+          title: "AI 设置 · Base URL",
+          description: next.protocol === "anthropic" ? "例如 https://api.anthropic.com" : "例如 https://api.deepseek.com/v1",
+          placeholder: "https://...",
+          value: String(current.baseUrl ?? ""),
+        })
+        if (baseUrl === undefined) return
+        if (!String(baseUrl).trim()) {
+          toast("Base URL 不能为空", "error")
+          return
+        }
+        next.baseUrl = String(baseUrl).trim()
+
+        const model = await context.ui.dialog.prompt({
+          title: "AI 设置 · 模型",
+          placeholder: "模型 id",
+          value: String(current.model ?? ""),
+        })
+        if (model === undefined) return
+        if (!String(model).trim()) {
+          toast("模型不能为空", "error")
+          return
+        }
+        next.model = String(model).trim()
+
+        const apiKey = await context.ui.dialog.prompt({
+          title: "AI 设置 · API Key",
+          description: current.hasKey ? "已保存密钥；留空保持不变" : "请输入服务商 API Key",
+          placeholder: current.hasKey ? "留空保持不变" : "sk-...",
+          value: "",
+        })
+        if (apiKey === undefined) return
+        if (String(apiKey).trim()) next.apiKey = String(apiKey).trim()
+      }
+
+      const intervalRaw = await context.ui.dialog.prompt({
+        title: "AI 设置 · 自动碎碎念间隔（秒）",
+        placeholder: "300",
+        value: String(current.whisperIntervalSec ?? 300),
+      })
+      if (intervalRaw === undefined) return
+      next.whisperIntervalSec = parsePositiveInt(String(intervalRaw), Number(current.whisperIntervalSec ?? 300))
+
+      const maxTokensRaw = await context.ui.dialog.prompt({
+        title: "AI 设置 · 最大输出 Token",
+        placeholder: "1024",
+        value: String(current.maxTokens ?? 1024),
+      })
+      if (maxTokensRaw === undefined) return
+      next.maxTokens = parsePositiveInt(String(maxTokensRaw), Number(current.maxTokens ?? 1024))
+
+      const autoWhisper = await context.ui.dialog.confirm({
+        title: "AI 设置 · 自动碎碎念",
+        message: "是否允许桌宠自动碎碎念？",
+        label: { confirm: "开启", cancel: "关闭" },
+      })
+      if (autoWhisper === undefined) return
+      next.automaticWhispers = autoWhisper === true
+
+      try {
+        const response = await call<Record<string, any>>("saveSettings", next)
+        if (response.ok === false) {
+          toast(`保存失败：${response.message ?? "unknown"}`, "error")
+          return
+        }
+        toast("桌宠 AI 设置已保存", "success")
+      } catch (error) {
+        toast(`保存失败：${error instanceof Error ? error.message : String(error)}`, "error")
+        return
+      }
+
+      const test = await context.ui.dialog.confirm({
+        title: "测试 AI 连接",
+        message: "设置已保存，是否立即测试一次连接？",
+        label: { confirm: "测试", cancel: "完成" },
+      })
+      if (test === true) {
+        toast("正在测试 AI 连接…")
+        try {
+          const result = await call<Record<string, any>>("testAi")
+          toast(result.ok ? `连接成功：${result.text ?? "OK"}` : `连接失败：${result.message ?? "unknown"}`, result.ok ? "success" : "error", 6000)
+        } catch (error) {
+          toast(`连接失败：${error instanceof Error ? error.message : String(error)}`, "error", 6000)
+        }
+      }
+    }
+
+    let settingsDialogOpen = false
+    const openAiSettings = async (): Promise<void> => {
+      if (settingsDialogOpen) return
+      settingsDialogOpen = true
+      logger.info(
+        `/pet-ai 打开：dialog=` +
+          JSON.stringify(Object.keys((context.ui as any)?.dialog ?? {})) +
+          ` rpc=` +
+          typeof context.client?.rpc,
+      )
+      try {
+        await openAiSettingsInner()
+      } catch (error) {
+        const message = error instanceof Error ? error.stack ?? error.message : String(error)
+        logger.error(`/pet-ai 失败：` + message)
+        toast(`打开 AI 设置失败：` + (error instanceof Error ? error.message : String(error)), "error", 8000)
+      } finally {
+        settingsDialogOpen = false
+      }
+    }
+    const commands = [
+      {
+        id: "oc-pet.toggle",
+        title: "桌宠：显示 / 隐藏",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet" },
+        run: async (): Promise<void> => {
+          try {
+            const result = await action("toggleDisplay")
+            toast(String(result.text ?? (result.ok ? "桌宠已切换" : "操作失败")), result.ok ? "success" : "error")
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error")
+          }
+        },
+      },
+      {
+        id: "oc-pet.status",
+        title: "桌宠：状态",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-status" },
+        run: async (): Promise<void> => {
+          try {
+            const result = await action("state")
+            const phase = result.state ?? "idle"
+            const task = result.task ? ` · ${result.task}` : ""
+            const model = result.model ? ` · ${result.model}` : ""
+            toast(`桌宠 ${phase}${task}${model}｜会话 ${result.sessions ?? 0}`)
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error")
+          }
+        },
+      },
+      {
+        id: "oc-pet.stop",
+        title: "桌宠：停止",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-stop" },
+        run: async (): Promise<void> => {
+          try {
+            const result = await action("stop")
+            toast(String(result.text ?? "桌宠已停止"), result.ok ? "success" : "error")
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error")
+          }
+        },
+      },
+      {
+        id: "oc-pet.balance",
+        title: "桌宠：查看余额",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-balance" },
+        run: async (): Promise<void> => {
+          toast("正在查询余额…")
+          try {
+            const result = await action("balance")
+            const text = result.ok ? result.text : [result.text, result.message].filter(Boolean).join("\n")
+            toast(text || "余额查询失败", result.ok ? "success" : "error", 6000)
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error", 6000)
+          }
+        },
+      },
+      {
+        id: "oc-pet.whisper",
+        title: "桌宠：碎碎念一句",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-whisper" },
+        run: async (): Promise<void> => {
+          toast("正在生成…")
+          try {
+            const result = await action("whisper")
+            toast(result.ok ? String(result.text ?? "") : `生成失败：${result.message ?? "unknown"}`, result.ok ? "success" : "error", 6000)
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error", 6000)
+          }
+        },
+      },
+      {
+        id: "oc-pet.chat",
+        title: "桌宠：对话",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-chat", arguments: true },
+        run: async (input?: string): Promise<void> => {
+          const text = String(input ?? "").trim()
+          if (!text) {
+            toast("用法：/pet-chat <想对桌宠说的话>")
+            return
+          }
+          toast("正在回复…")
+          try {
+            const result = await action("chat", { text })
+            toast(result.ok ? String(result.text ?? "") : `回复失败：${result.message ?? "unknown"}`, result.ok ? "success" : "error", 6000)
+          } catch (error) {
+            toast(error instanceof Error ? error.message : String(error), "error", 6000)
+          }
+        },
+      },
+      {
+        id: "oc-pet.ai",
+        title: "桌宠：AI 设置（模型/密钥）",
+        group: "桌宠",
+        palette: true,
+        slash: { name: "pet-ai" },
+        run: async (): Promise<void> => {
+          try {
+            const result = await action("openSettings")
+            if (result.desktop === true) {
+              toast("已在桌面打开 AI 设置")
+              return
+            }
+          } catch (error) {
+            logger.warn(`请求桌面 AI 设置失败：${String(error)}`)
+          }
+          // 桌宠未运行时退回 OpenCode 原生弹窗（保证仍能改设置）
+          await openAiSettings()
+        },
+      },
+    ]
+
+    if (typeof context.keymap?.layer !== "function") {
+      logger.warn("keymap 服务不可用，/pet 等命令未注册")
+    } else {
+      context.keymap.layer(() => ({ mode: "global", commands }))
+      logger.info("已注册命令：/pet /pet-status /pet-stop /pet-balance /pet-whisper /pet-chat /pet-ai")
+    }
+
+    // 桌面右键菜单「打开 AI 设置」直接由 Rune 桌宠弹出原生设置小窗，不经过 TUI。
+
+    // 系统通知：保持原行为（失焦时通过 attention.notify 弹真实系统通知）
+    const notifier = new Notifier(context, logger)
+    let stopListen: (() => void) | undefined
+    try {
+      if (typeof context.data?.listen === "function") {
+        stopListen = context.data.listen((event) => {
+          notifier.handle(event)
+        })
+      } else if (typeof context.data?.on === "function") {
+        const names = [
+          "permission.asked",
+          "session.execution.succeeded",
+          "session.execution.failed",
+          "session.execution.interrupted",
+          "session.compaction.failed",
+        ]
+        const stops = names.map((name) => context.data!.on!(name, (data) => notifier.handle({ details: { type: name, data } })))
+        stopListen = () => stops.forEach((stop) => stop())
+      }
     } catch (error) {
       logger.warn(`事件订阅失败：${String(error)}`)
     }
-    if (options.workStatus) {
-      timer = setInterval(() => {
-        if (stopped) return
-        if (reducer.prune(Date.now())) flush()
-      }, 2000)
-      timer.unref?.()
-    }
 
-    // 5) 碎碎念 / 对话：走 host 的 /whisper、/chat（AI 已由 standalone 设置提供）
-    const whisper = async (): Promise<AiReply> => {
-      const pet = await firstPetId(http)
-      if (!pet) return { ok: false, text: "", message: "没有找到桌宠" }
-      try {
-        const result = await http.postJson<{ ok?: boolean; text?: string; reason?: string; message?: string }>(
-          `whisper?pet=${encodeURIComponent(pet)}&surface=desktop`,
-          {},
-          45_000,
-        )
-        return {
-          ok: result?.ok === true,
-          text: typeof result?.text === "string" ? result.text : "",
-          message: result?.message ?? result?.reason,
-        }
-      } catch (error) {
-        return { ok: false, text: "", message: error instanceof Error ? error.message : String(error) }
-      }
-    }
-
-    const chat = async (text: string): Promise<AiReply> => {
-      const pet = await firstPetId(http)
-      if (!pet) return { ok: false, text: "", message: "没有找到桌宠" }
-      try {
-        const result = await http.postJson<{ ok?: boolean; text?: string; reason?: string; message?: string }>(
-          `chat?pet=${encodeURIComponent(pet)}&surface=desktop`,
-          { text },
-          45_000,
-        )
-        return {
-          ok: result?.ok === true,
-          text: typeof result?.text === "string" ? result.text : "",
-          message: result?.message ?? result?.reason,
-        }
-      } catch (error) {
-        return { ok: false, text: "", message: error instanceof Error ? error.message : String(error) }
-      }
-    }
-
-    disposeCommands = registerPetCommands(context, {
-      http,
-      runtime,
-      logger,
-      sessionCount: () => reducer.sessionCount,
-      stop: async () => {
-        // 只停 daemon，不设置 stopped：TUI 退出时仍要走正常的租约释放/清理
-        daemonStopped = true
-        balance.dispose()
-        if (timer) clearInterval(timer)
-        timer = undefined
-        try {
-          stopListen?.()
-        } catch {
-          // ignore
-        }
-        stopListen = undefined
-        await client.clear(true)
-        await stopDaemon(options.home, runtime, logger)
-      },
-      balance: () => balance.manual(),
-      whisper,
-      chat,
-      openAiSettings: () => openAiSettingsPage(runtime, logger),
-    })
-
-    return async (): Promise<void> => {
-      if (stopped) return
-      stopped = true
-      balance.dispose()
-      modelSync.dispose()
-      if (timer) clearInterval(timer)
-      timer = undefined
+    return () => {
       try {
         stopListen?.()
       } catch {
         // ignore
-      }
-      stopListen = undefined
-      try {
-        disposeCommands?.()
-      } catch {
-        // ignore
-      }
-      disposeCommands = undefined
-
-      await client.clear(true)
-      try {
-        await zenProxy?.close()
-      } catch {
-        // ignore
-      }
-      zenProxy = undefined
-      const shouldStop = releaseLease(options.home, logger)
-      if (shouldStop && !options.keepAlive && !daemonStopped) {
-        await stopDaemon(options.home, runtime, logger)
-      } else {
-        logger.info(
-          shouldStop
-            ? daemonStopped
-              ? "daemon 已被 /pet-stop 停止"
-              : "keepAlive=true，保留 daemon"
-            : "还有其他 TUI / 手动 daemon，保留运行",
-        )
       }
       logger.info("cleanup 完成")
     }

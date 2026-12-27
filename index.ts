@@ -1,2 +1,3 @@
-// 包根 server 入口（占位，见 src/index.ts）。
-export { default } from "./src/index.ts"
+// 包根 server 入口：OpenCode server 加载原生插件。
+export { default } from "./src/server"
+

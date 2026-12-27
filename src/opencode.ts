@@ -135,6 +135,14 @@ export function authKeyFor(providerID: string): string | undefined {
   return authCredentialFor(providerID)?.key
 }
 
+/** 当前已知的 provider id（auth export 缓存 + auth.json），用于按前缀找多账号凭证。 */
+export function knownAuthProviderIDs(): string[] {
+  const ids = new Set<string>()
+  if (authExportCache) for (const id of authExportCache.entries.keys()) ids.add(id)
+  for (const id of Object.keys(readAuth())) ids.add(id)
+  return [...ids]
+}
+
 interface AuthExportEntry {
   integrationID?: unknown
   active?: unknown

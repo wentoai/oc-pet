@@ -1,5 +1,4 @@
-import type { Logger } from "./config"
-import { isPrimaryInstance } from "./daemon"
+import type { Logger } from "./pet-logger"
 
 interface PluginContext {
   data?: {
@@ -48,22 +47,19 @@ function parts(event: unknown): { type?: string; sessionID?: string; message?: s
 }
 
 /**
- * 系统通知：只由「主实例」（租约里 PID 最小的 TUI）发，避免开三个 TUI 弹三次。
- * `when: "blurred"` —— 用户正盯着 TUI 时不打扰，切走后才弹系统通知。
+ * 系统通知：OpenCode TUI 的 attention.notify；`when: "blurred"` 只在切走时弹。
  */
 export class Notifier {
   private readonly last = new Map<string, number>()
 
   constructor(
     private readonly context: PluginContext,
-    private readonly home: string,
     private readonly logger: Logger,
   ) {}
 
   handle(event: unknown): void {
     const { type, sessionID, message: errorText } = parts(event)
     if (!type || !NOTIFY_TYPES.has(type)) return
-    if (!isPrimaryInstance(this.home)) return
     const key = `${type}:${sessionID ?? "unknown"}`
     const now = Date.now()
     if (now - (this.last.get(key) ?? 0) < 5_000) return
@@ -91,7 +87,6 @@ export class Notifier {
         return
     }
 
-    // 会话标题只在拿得到时拼上；拿不到不编造
     try {
       const session = sessionID ? this.context.data?.session?.get?.(sessionID) : undefined
       if (session?.title) title = `OpenCode · ${session.title}`

@@ -1,52 +1,40 @@
 {
   "name": "oc-pet",
   "private": true,
-  "version": "0.1.1",
-  "description": "OpenCode 桌宠适配层：复用 dsh-pet 的桌面渲染与宿主半侧，不改上游源码。",
+  "version": "0.2.0",
+  "description": "OpenCode 原生桌宠插件：server 端托管唯一 Rune 桌面宠物进程，原生设置窗、TUI 命令，不依赖 Electron 或 dsh-pet。",
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./tui": "./tui.ts"
+    "./tui": "./tui.ts",
+    "./rpc": "./rpc.ts"
   },
   "files": [
     "src",
+    "assets",
     "index.ts",
     "tui.ts",
-    "docs",
-    "upstream.json",
-    "README.md"
+    "rpc.ts",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "scripts/build-rune-anim.mjs"
   ],
   "scripts": {
-    "spike": "pwsh -NoProfile -File spike/run-spike.ps1",
-    "spike:events": "pwsh -NoProfile -File spike/run-events.ps1",
-    "spike:ocpet": "pwsh -NoProfile -File spike/run-oc-pet.ps1",
-    "upstream:check": "node node_modules/dsh-pet/lib/standalone.js --check",
-    "upstream:standalone": "node node_modules/dsh-pet/lib/standalone.js",
-    "verify": "node scripts/verify-upstream.mjs",
-    "test": "npm run test:unit && npm run verify",
-    "test:unit": "tsx --test src/events.test.ts src/model-sync.test.ts",
+    "test": "npm run test:unit",
+    "test:unit": "tsx --test src/events.test.ts",
     "typecheck": "tsc --noEmit",
-    "sync": "node scripts/sync-upstream.mjs",
-    "sync:check": "node scripts/sync-upstream.mjs --check",
-    "sync:latest": "node scripts/sync-upstream.mjs --latest"
+    "build:rune-anim": "node scripts/build-rune-anim.mjs"
   },
   "engines": {
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "dsh-pet": "0.4.13"
-  },
-  "peerDependencies": {
-    "@opencode/plugin": ">=2.1.0"
-  },
-  "peerDependenciesMeta": {
-    "@opencode/plugin": {
-      "optional": true
-    }
+    "@opencode/plugin": "2.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  }
+  },
+  "license": "MIT"
 }
