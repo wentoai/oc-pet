@@ -1,5 +1,5 @@
 {
-  "name": "@wentoai/oc-pet",
+  "name": "@wento/oc-pet",
   "version": "0.2.0",
   "description": "OpenCode 原生桌宠插件：server 端托管唯一 Rune 桌面宠物进程，原生设置窗、TUI 命令，不依赖 Electron 或 dsh-pet。",
   "type": "module",

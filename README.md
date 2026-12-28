@@ -11,10 +11,10 @@ OpenCode 原生桌宠插件：**桌面宠物由 Rust + Rune 原生进程实现�
 
 ### 已发布包（普通用户）
 
-npm 包名为 `@wentoai/oc-pet`。推荐通过 OpenCode CLI 安装：
+npm 包名为 `@wento/oc-pet`。推荐通过 OpenCode CLI 安装：
 
 ```sh
-opencode plugin add @wentoai/oc-pet@0.2.0
+opencode plugin add @wento/oc-pet@0.2.0
 ```
 
 或者写入全局 / 项目 `opencode.json(c)`（`plugins` 数组，OpenCode 会自动安装缺失的包）：
@@ -23,7 +23,7 @@ opencode plugin add @wentoai/oc-pet@0.2.0
 // ~/.config/opencode/opencode.jsonc 或 project/opencode.jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@wentoai/oc-pet@0.2.0"]
+  "plugins": ["@wento/oc-pet@0.2.0"]
 }
 ```
 
@@ -46,7 +46,7 @@ opencode plugin add @wentoai/oc-pet@0.2.0
 
 ```jsonc
 {
-  "plugins": [{ "package": "@wentoai/oc-pet@0.2.0", "options": { "autoStartDesktop": true } }]
+  "plugins": [{ "package": "@wento/oc-pet@0.2.0", "options": { "autoStartDesktop": true } }]
 }
 ```
 
@@ -173,7 +173,7 @@ CI（`.github/workflows/ci.yml`）在 `windows-latest` 上跑 Rust fmt / clippy 
 首次发布前需要：
 
 - 在 [npmjs.com](https://www.npmjs.com/signup) 注册账号并验证邮箱、开启 2FA；
-- 确保 npm 上拥有 `wentoai` scope（注册用户名 `wentoai` 或创建同名组织；若换 scope，改 `package.json` 的 `name`、`publishConfig` 与 `runtime.json` 的 URL）；
+- 确保 npm 账号用户名对应 `@wento` scope（当前已按用户名 `wento` 配置；若换 scope，改 `package.json` 的 `name` 与 README 安装示例）；
 - 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加 `NPM_TOKEN`；
 - 本地检查打包内容（不发布）：
 
