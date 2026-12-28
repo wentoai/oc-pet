@@ -1,9 +1,23 @@
 {
-  "name": "oc-pet",
-  "private": true,
+  "name": "@wentoai/oc-pet",
   "version": "0.2.0",
   "description": "OpenCode 原生桌宠插件：server 端托管唯一 Rune 桌面宠物进程，原生设置窗、TUI 命令，不依赖 Electron 或 dsh-pet。",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wentoai/oc-pet.git"
+  },
+  "homepage": "https://github.com/wentoai/oc-pet#readme",
+  "bugs": {
+    "url": "https://github.com/wentoai/oc-pet/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "desktop-pet",
+    "rune"
+  ],
   "exports": {
     ".": "./index.ts",
     "./tui": "./tui.ts",
@@ -11,14 +25,25 @@
   },
   "files": [
     "src",
-    "assets",
     "index.ts",
     "tui.ts",
     "rpc.ts",
+    "assets/config.jsonc",
+    "assets/LICENSE.dsh-pet",
+    "assets/logo.png",
+    "assets/main-character.png",
+    "assets/fonts",
+    "assets/memes",
+    "assets/pic",
+    "assets/sound",
+    "runtime.json",
     "README.md",
     "THIRD_PARTY_NOTICES.md",
-    "scripts/build-rune-anim.mjs"
+    "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "test": "npm run test:unit",
     "test:unit": "tsx --test src/events.test.ts",
@@ -29,12 +54,13 @@
     "node": ">=22.12.0"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.7"
+    "@opencode/plugin": "2.6.7",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",
+    "@types/yauzl": "^3.4.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
-  },
-  "license": "MIT"
+  }
 }

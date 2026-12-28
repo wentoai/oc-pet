@@ -116,6 +116,7 @@ src/
 
 - 环境变量 `OC_PET_RUNE_PATH`（兼容 `DSH_PET_RUNE_PATH`）可显式指定可执行文件
 - 默认查找顺序：`rune-pet/target/x86_64-pc-windows-gnu/release` → `debug` → `target/release` → `target/debug` → `rune-pet/rune-pet.exe` → `rune-pet/bin/rune-pet.exe`
+- 通过 npm 安装时包内没有本地构建产物，宿主会按 `runtime.json` 从 GitHub Release 下载运行时压缩包到 `<数据目录>/runtime/<version>/`（见仓库根 README 的“运行前提与首次启动”），再启动缓存里的 `rune-pet.exe` 与 `assets/rune-anim`
 - 宿主注入：`DSH_PET_BRIDGE=1`、`DSH_PET_CALLBACK_TOKEN`、`DSH_PET_HOST_PID`、`OC_PET_RUNE_ASSETS`、`OC_PET_RUNE_ICON`
 
 演示/调试可直接运行：

@@ -7,42 +7,69 @@ OpenCode 原生桌宠插件：**桌面宠物由 Rust + Rune 原生进程实现�
 - **桌面宠物（`rune-pet/`）**：Rune 原生透明置顶窗（多屏 / DPI / 拖拽甩抛 / 右键菜单 / 待办 / 笔记 / 对话 / 天气 / 配图 / 睡觉 / 动作 / 托盘 / 原生设置窗），与宿主通过 stdin/stdout bridge 协议通信。
 - **单实例**：OpenCode server 启动即拉起桌宠进程（TUI 与桌面端共用）；桌宠进程带跨 server 单实例锁；生命周期跟随 OpenCode server / 插件。
 
-## 安装 / 加载
+## 安装
 
-本包同时有 server 与 TUI 两部分，**必须通过 `opencode.json(c)` 的 `plugins`（或 `.opencode/plugins` 目录）加载**，这样 OpenCode server 才会加载 server 端并统一托管桌宠：
+### 已发布包（普通用户）
+
+npm 包名为 `@wentoai/oc-pet`。推荐通过 OpenCode CLI 安装：
+
+```sh
+opencode plugin add @wentoai/oc-pet@0.2.0
+```
+
+或者写入全局 / 项目 `opencode.json(c)`（`plugins` 数组，OpenCode 会自动安装缺失的包）：
 
 ```jsonc
-// project/opencode.json 或 ~/.config/opencode/opencode.json
+// ~/.config/opencode/opencode.jsonc 或 project/opencode.jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["./path/to/oc-pet"] // 或 npm 包名；也支持相对/绝对目录、file://
+  "plugins": ["@wentoai/oc-pet@0.2.0"]
+}
+```
+
+服务端（`.`）、TUI（`./tui`）与 RPC（`./rpc`）三个部分会随这一个条目一起加载，不需要再放进 `cli.json`。
+
+### 本地源码目录（开发）
+
+本包同时有 server 与 TUI 两部分，本地开发也可以把目录加入 `opencode.json(c)` 的 `plugins`：
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["./path/to/oc-pet"] // 也支持相对/绝对目录、file://
 }
 ```
 
 > ⚠️ 不要只放在 `cli.json` 的 `plugins` 里：`cli.json` 只加载 TUI-only 包，不会加载本插件的 server 端。
-> 如果之前把本目录写进了 `cli.json`，请从 `cli.json` 移除，避免 TUI 部分重复加载。
 
 可选插件选项：
 
 ```jsonc
 {
-  "plugins": [{ "package": "./path/to/oc-pet", "options": { "autoStartDesktop": true } }]
+  "plugins": [{ "package": "@wentoai/oc-pet@0.2.0", "options": { "autoStartDesktop": true } }]
 }
 ```
 
 `autoStartDesktop: false` 可只加载逻辑/命令、不自动拉起桌面窗（之后可用 `/pet` 显示）。
 
-### 运行前提
+### 运行前提与首次启动
 
-- Node.js `>= 22.12.0`，安装依赖后运行 `npm run typecheck` 可做类型检查。
-- **Rune 桌宠可执行文件**：在 `rune-pet/` 下构建（见下），或通过环境变量 `OC_PET_RUNE_PATH` 指向 `rune-pet.exe`。宿主默认查找 `rune-pet/target/.../{release,debug}/rune-pet.exe`、`rune-pet/rune-pet.exe`、`rune-pet/bin/rune-pet.exe`。
-- **动画素材**：仓库提交 `assets/webm/` 源素材（约 55 MB）；Rune 播放所需的 `assets/rune-anim/*.webp` 是可再生产物，不提交到 git，首次克隆后运行：
+- Node.js `>= 22.12.0`。
+- 当前 Rune 桌面端仅支持 **Windows x64**；其他平台会给出明确提示并跳过桌面宠物。
+- npm 包不携带几百 MB 的 Rune 可执行文件与动画素材；首次启动桌宠时，宿主会从 GitHub Release 下载 `runtime.json` 指向的运行时压缩包（`rune-pet.exe` + `assets/rune-anim` + `assets/sound`）到：
+  - `<数据目录>/runtime/<version>/`（默认 `%USERPROFILE%\.config\opencode\oc-pet\runtime\<version>\`）
+  - 下载后校验 SHA-256，再原子解压；后续启动直接复用缓存。
+- 网络受限或需要离线预置时可用环境变量覆盖：
+  - `OC_PET_RUNTIME_DIR`：缓存根目录（可指向预置好的离线 `runtime/<version>/`）
+  - `OC_PET_RUNTIME_URL`：完整替代下载 URL
+  - `OC_PET_RUNTIME_MIRROR`：镜像基地址（解析为 `<mirror>/<asset 文件名>`）
+  - `OC_PET_RUNTIME_SHA256`：覆盖清单校验值（本地测试/自建包用）
+  - `OC_PET_RUNE_PATH` / `OC_PET_RUNE_ASSETS`：跳过下载，直接指定 `rune-pet.exe` 与动画素材目录
+- **从源码开发**时，也可以在 `rune-pet/` 下构建（见下）；宿主会优先使用本地构建产物。仓库提交 `assets/webm/` 源素材，Rune 播放所需的 `assets/rune-anim/*.webp` 是可再生产物，不提交到 git：
 
   ```sh
   npm run build:rune-anim   # 需要 PATH 中有带 libvpx-vp9 与 libwebp_anim 的 ffmpeg
   ```
-
-  发布包 / 发布 zip 应包含生成后的 `assets/rune-anim` 与编译好的 `rune-pet.exe`。
 
 ## 构建 Rune 桌宠
 
@@ -113,6 +140,7 @@ cargo build --release
 - `src/dsh/` —— 从 dsh-pet 0.4.14 移植的 host/shared 逻辑（MIT，见 `THIRD_PARTY_NOTICES.md`），已移除 Electron helper
 - `rune-pet/` —— Rune 原生桌面端（Rust，见 `rune-pet/README.md`）
 - `scripts/build-rune-anim.mjs` —— 由 `assets/webm` 生成 `assets/rune-anim` 的转换脚本
+- `src/rune-runtime.ts`、`runtime.json` —— 发布运行时下载、SHA-256 校验、解压与缓存；清单在发布工作流中写入真实校验值
 - `assets/` —— 动画 webm 源素材、字体、表情包、图标、音效与默认配置（来自 dsh-pet，MIT）；`assets/rune-anim/` 为本地生成物（已 gitignore）
 - `src/opencode.ts` —— 只读 OpenCode auth/config 解析（余额/自定义 AI 回退用）
 
@@ -131,6 +159,31 @@ cargo test
 ```
 
 CI（`.github/workflows/ci.yml`）在 `windows-latest` 上跑 Rust fmt / clippy / test，在 `ubuntu-latest` 上跑 Node typecheck / unit test。
+
+## 发布（维护者）
+
+发布工作流 `.github/workflows/release.yml` 由 `v*` tag 触发，步骤：
+
+1. 校验 tag `v<version>` 与 `package.json` 的 `version` 一致；
+2. 运行 Node typecheck/unit test，构建 Windows MSVC `rune-pet.exe`；
+3. 用 ffmpeg 生成 `assets/rune-anim`（默认 `--quality 75`）；
+4. 打包 `rune-pet-win32-x64-<version>.zip`，计算 SHA-256，写入 `runtime.json`，上传 GitHub Release；
+5. 若仓库已配置 Actions secret `NPM_TOKEN`（npm granular access token，具备发布权限），执行 `npm publish --access public --provenance`。
+
+首次发布前需要：
+
+- 在 [npmjs.com](https://www.npmjs.com/signup) 注册账号并验证邮箱、开启 2FA；
+- 确保 npm 上拥有 `wentoai` scope（注册用户名 `wentoai` 或创建同名组织；若换 scope，改 `package.json` 的 `name`、`publishConfig` 与 `runtime.json` 的 URL）；
+- 在 GitHub 仓库 `Settings → Secrets and variables → Actions` 添加 `NPM_TOKEN`；
+- 本地检查打包内容（不发布）：
+
+```sh
+npm pack --dry-run
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+未配置 `NPM_TOKEN` 时工作流仍会完成 GitHub Release 资产上传，只跳过 npm 发布；补充 secret 后重跑该工作流即可补发 npm 包。
 
 ## 已知边界
 
